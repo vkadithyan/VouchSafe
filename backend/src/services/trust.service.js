@@ -1,11 +1,6 @@
-import {
-  getJobsByWorkerId,
-  getVouchesByWorkerId,
-  getDisputesByWorkerId,
-  getWorkerById,
-  getUserById,
-  getWorkerByUserId,
-} from './firebase.service.js';
+import Worker from '../models/Worker.js';
+import Job from '../models/Job.js';
+import Vouch from '../models/Vouch.js';
 
 /**
  * Trust Score Calculation Service
@@ -31,21 +26,23 @@ const DECAY_RATE = 1; // Points lost per day after threshold
  * @returns {Promise<number>} Trust score (0-100)
  */
 export async function calculateTrustScore(workerId) {
-  const worker = await getWorkerById(workerId);
+  const worker = await Worker.findById(workerId);
   if (!worker) return BASE_SCORE;
 
   let score = BASE_SCORE;
 
   // 1. Add points from completed jobs
-  const jobs = await getJobsByWorkerId(workerId);
-  const completedJobs = jobs.filter(job => job.status === 'COMPLETED');
-  score += completedJobs.length * JOB_COMPLETION_SCORE;
+  const completedJobs = await Job.countDocuments({
+    workerId,
+    status: 'COMPLETED'
+  });
+  score += completedJobs * JOB_COMPLETION_SCORE;
 
   // 2. Add weighted vouches
-  const vouches = await getVouchesByWorkerId(workerId);
+  const vouches = await Vouch.find({ workerId }).populate('fromUserId');
   for (const vouch of vouches) {
-    // Get voucher's trust score (if they're a worker)
-    const voucherWorker = await getWorkerByUserId(vouch.voucherId);
+    // Get voucher's worker profile (if they're a worker)
+    const voucherWorker = await Worker.findOne({ userId: vouch.fromUserId });
     if (voucherWorker) {
       const voucherTrustScore = voucherWorker.trustScore || BASE_SCORE;
       // Weight: voucher's trust score / 20 (max 5 points per vouch)
@@ -58,14 +55,16 @@ export async function calculateTrustScore(workerId) {
   }
 
   // 3. Penalize disputes
-  const disputes = await getDisputesByWorkerId(workerId);
-  score -= disputes.length * DISPUTE_PENALTY;
+  const disputes = await Job.countDocuments({
+    workerId,
+    status: 'DISPUTED'
+  });
+  score -= disputes * DISPUTE_PENALTY;
 
   // 4. Apply inactivity decay
   if (worker.lastActiveAt) {
-    const lastActive = worker.lastActiveAt.toDate();
     const daysSinceActive = Math.floor(
-      (Date.now() - lastActive.getTime()) / (1000 * 60 * 60 * 24)
+      (Date.now() - worker.lastActiveAt.getTime()) / (1000 * 60 * 60 * 24)
     );
 
     if (daysSinceActive > INACTIVITY_THRESHOLD_DAYS) {
@@ -81,17 +80,15 @@ export async function calculateTrustScore(workerId) {
 }
 
 /**
- * Update worker's trust score in Firestore
+ * Update worker's trust score in database
  * @param {string} workerId - Worker ID
  * @returns {Promise<number>} Updated trust score
  */
 export async function updateTrustScore(workerId) {
   const score = await calculateTrustScore(workerId);
-  const { workersCollection } = await import('./firebase.service.js');
   
-  await workersCollection.doc(workerId).update({
-    trustScore: score,
-    trustScoreUpdatedAt: new Date(),
+  await Worker.findByIdAndUpdate(workerId, {
+    trustScore: score
   });
 
   return score;

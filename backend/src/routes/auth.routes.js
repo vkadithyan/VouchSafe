@@ -1,11 +1,15 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.middleware.js';
-import { getMe } from '../controllers/auth.controller.js';
+import { verifyToken } from '../middleware/auth.middleware.js';
+import { register, login, getMe } from '../controllers/auth.controller.js';
 
 const router = express.Router();
 
-// Get current user profile
-router.get('/me', authenticateToken, getMe);
+// Public routes
+router.post('/register', register);
+router.post('/login', login);
+
+// Protected routes
+router.get('/me', verifyToken, getMe);
 
 export default router;
 

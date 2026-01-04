@@ -1,4 +1,4 @@
-import { getWorkerByUserId } from '../services/firebase.service.js';
+import Worker from '../models/Worker.js';
 
 /**
  * Role Middleware
@@ -10,7 +10,7 @@ import { getWorkerByUserId } from '../services/firebase.service.js';
  */
 export async function requireWorker(req, res, next) {
   try {
-    const worker = await getWorkerByUserId(req.user.uid);
+    const worker = await Worker.findOne({ userId: req.user.userId });
     
     if (!worker) {
       return res.status(403).json({ error: 'Worker profile required' });

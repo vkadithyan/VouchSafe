@@ -1,4 +1,5 @@
-import { jobsCollection, getWorkerById, getUserById } from '../services/firebase.service.js';
+import Job from '../models/Job.js';
+import Worker from '../models/Worker.js';
 import { updateTrustScore } from '../services/trust.service.js';
 
 /**
@@ -13,27 +14,33 @@ export async function createJob(req, res) {
     }
 
     // Verify worker exists
-    const worker = await getWorkerById(workerId);
+    const worker = await Worker.findById(workerId);
     if (!worker) {
       return res.status(404).json({ error: 'Worker not found' });
     }
 
     // Create job
-    const jobData = {
-      userId: req.user.uid,
+    const job = await Job.create({
+      userId: req.user.userId,
       workerId,
       description,
       address: address || null,
       latitude: latitude ? parseFloat(latitude) : null,
       longitude: longitude ? parseFloat(longitude) : null,
-      status: 'CREATED',
-      createdAt: new Date(),
-    };
+      status: 'CREATED'
+    });
 
-    const jobRef = await jobsCollection.add(jobData);
-    const job = { id: jobRef.id, ...jobData };
-
-    res.status(201).json(job);
+    res.status(201).json({
+      id: job._id,
+      userId: job.userId,
+      workerId: job.workerId,
+      description: job.description,
+      address: job.address,
+      latitude: job.latitude,
+      longitude: job.longitude,
+      status: job.status,
+      createdAt: job.createdAt
+    });
   } catch (error) {
     console.error('Create job error:', error);
     res.status(500).json({ error: 'Failed to create job' });
@@ -46,16 +53,15 @@ export async function createJob(req, res) {
 export async function completeJob(req, res) {
   try {
     const { id } = req.params;
-    const jobDoc = await jobsCollection.doc(id).get();
+    const job = await Job.findById(id);
 
-    if (!jobDoc.exists) {
+    if (!job) {
       return res.status(404).json({ error: 'Job not found' });
     }
 
-    const job = jobDoc.data();
-
     // Verify user owns the job or is the worker
-    if (job.userId !== req.user.uid && job.workerId !== req.user.uid) {
+    const worker = await Worker.findById(job.workerId);
+    if (job.userId.toString() !== req.user.userId && (!worker || worker.userId.toString() !== req.user.userId)) {
       return res.status(403).json({ error: 'Unauthorized' });
     }
 
@@ -64,22 +70,28 @@ export async function completeJob(req, res) {
     }
 
     // Update job status
-    await jobsCollection.doc(id).update({
-      status: 'COMPLETED',
-      completedAt: new Date(),
-    });
+    job.status = 'COMPLETED';
+    job.completedAt = new Date();
+    await job.save();
 
     // Update worker's last active time
-    const { workersCollection } = await import('../services/firebase.service.js');
-    await workersCollection.doc(job.workerId).update({
-      lastActiveAt: new Date(),
-    });
+    if (worker) {
+      worker.lastActiveAt = new Date();
+      await worker.save();
+    }
 
     // Recalculate trust score
     await updateTrustScore(job.workerId);
 
-    const updatedJob = { id, ...job, status: 'COMPLETED', completedAt: new Date() };
-    res.json(updatedJob);
+    res.json({
+      id: job._id,
+      userId: job.userId,
+      workerId: job.workerId,
+      description: job.description,
+      status: job.status,
+      completedAt: job.completedAt,
+      createdAt: job.createdAt
+    });
   } catch (error) {
     console.error('Complete job error:', error);
     res.status(500).json({ error: 'Failed to complete job' });
@@ -92,16 +104,14 @@ export async function completeJob(req, res) {
 export async function disputeJob(req, res) {
   try {
     const { id } = req.params;
-    const jobDoc = await jobsCollection.doc(id).get();
+    const job = await Job.findById(id);
 
-    if (!jobDoc.exists) {
+    if (!job) {
       return res.status(404).json({ error: 'Job not found' });
     }
 
-    const job = jobDoc.data();
-
     // Verify user owns the job
-    if (job.userId !== req.user.uid) {
+    if (job.userId.toString() !== req.user.userId) {
       return res.status(403).json({ error: 'Unauthorized' });
     }
 
@@ -110,19 +120,58 @@ export async function disputeJob(req, res) {
     }
 
     // Update job status
-    await jobsCollection.doc(id).update({
-      status: 'DISPUTED',
-      disputedAt: new Date(),
-    });
+    job.status = 'DISPUTED';
+    await job.save();
 
     // Recalculate trust score (disputes reduce trust)
     await updateTrustScore(job.workerId);
 
-    const updatedJob = { id, ...job, status: 'DISPUTED', disputedAt: new Date() };
-    res.json(updatedJob);
+    res.json({
+      id: job._id,
+      userId: job.userId,
+      workerId: job.workerId,
+      description: job.description,
+      status: job.status,
+      createdAt: job.createdAt
+    });
   } catch (error) {
     console.error('Dispute job error:', error);
     res.status(500).json({ error: 'Failed to dispute job' });
+  }
+}
+
+/**
+ * Get user's jobs
+ */
+export async function getUserJobs(req, res) {
+  try {
+    const jobs = await Job.find({ userId: req.user.userId })
+      .populate('workerId', 'name skills trustScore')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const jobsWithIds = jobs.map(job => ({
+      id: job._id.toString(),
+      userId: job.userId.toString(),
+      workerId: job.workerId ? {
+        id: job.workerId._id.toString(),
+        name: job.workerId.name,
+        skills: job.workerId.skills,
+        trustScore: job.workerId.trustScore
+      } : null,
+      description: job.description,
+      address: job.address,
+      latitude: job.latitude,
+      longitude: job.longitude,
+      status: job.status,
+      createdAt: job.createdAt,
+      completedAt: job.completedAt
+    }));
+
+    res.json(jobsWithIds);
+  } catch (error) {
+    console.error('Get user jobs error:', error);
+    res.status(500).json({ error: 'Failed to fetch jobs' });
   }
 }
 

@@ -1,9 +1,5 @@
-import {
-  getWorkerById,
-  getWorkerByUserId,
-  createOrUpdateWorker,
-  workersCollection,
-} from '../services/firebase.service.js';
+import Worker from '../models/Worker.js';
+import User from '../models/User.js';
 import { filterWorkersByRadius } from '../services/distance.service.js';
 import { updateTrustScore } from '../services/trust.service.js';
 
@@ -19,37 +15,43 @@ export async function createOrUpdateProfile(req, res) {
     }
 
     // Check if worker profile already exists
-    let worker = await getWorkerByUserId(req.user.uid);
+    let worker = await Worker.findOne({ userId: req.user.userId });
 
     const workerData = {
-      userId: req.user.uid,
+      userId: req.user.userId,
       name,
       skills: Array.isArray(skills) ? skills : [skills],
-      availability: availability || true,
+      availability: availability !== undefined ? availability : true,
       latitude: latitude ? parseFloat(latitude) : null,
       longitude: longitude ? parseFloat(longitude) : null,
-      role: 'worker',
       lastActiveAt: new Date(),
-      updatedAt: new Date(),
     };
 
     if (worker) {
       // Update existing worker
-      await workersCollection.doc(worker.id).update(workerData);
-      worker = await getWorkerById(worker.id);
+      Object.assign(worker, workerData);
+      await worker.save();
     } else {
       // Create new worker
       workerData.trustScore = 20; // Starting trust score
-      workerData.createdAt = new Date();
-      const docRef = await workersCollection.add(workerData);
-      worker = await getWorkerById(docRef.id);
+      worker = await Worker.create(workerData);
+      
+      // Update user role
+      await User.findByIdAndUpdate(req.user.userId, { role: 'worker' });
     }
 
-    // Update user role in users collection
-    const { createOrUpdateUser } = await import('../services/firebase.service.js');
-    await createOrUpdateUser(req.user.uid, { role: 'worker' });
-
-    res.json(worker);
+    res.json({
+      id: worker._id,
+      userId: worker.userId,
+      name: worker.name,
+      skills: worker.skills,
+      availability: worker.availability,
+      latitude: worker.latitude,
+      longitude: worker.longitude,
+      trustScore: worker.trustScore,
+      lastActiveAt: worker.lastActiveAt,
+      createdAt: worker.createdAt
+    });
   } catch (error) {
     console.error('Create worker profile error:', error);
     res.status(500).json({ error: 'Failed to create/update worker profile' });
@@ -68,14 +70,16 @@ export async function searchWorkers(req, res) {
     }
 
     // Get all workers with matching skill
-    const snapshot = await workersCollection
-      .where('skills', 'array-contains', skill)
-      .where('availability', '==', true)
-      .get();
+    let workers = await Worker.find({
+      skills: skill,
+      availability: true
+    }).lean();
 
-    let workers = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data(),
+    // Convert MongoDB _id to id for frontend compatibility
+    workers = workers.map(w => ({
+      ...w,
+      id: w._id.toString(),
+      _id: undefined
     }));
 
     // Filter by radius if coordinates provided
@@ -98,18 +102,44 @@ export async function searchWorkers(req, res) {
 }
 
 /**
+ * Get current user's worker profile
+ */
+export async function getMyWorkerProfile(req, res) {
+  try {
+    const worker = await Worker.findOne({ userId: req.user.userId }).lean();
+
+    if (!worker) {
+      return res.status(404).json({ error: 'Worker profile not found' });
+    }
+
+    res.json({
+      ...worker,
+      id: worker._id.toString(),
+      _id: undefined
+    });
+  } catch (error) {
+    console.error('Get my worker profile error:', error);
+    res.status(500).json({ error: 'Failed to fetch worker profile' });
+  }
+}
+
+/**
  * Get worker by ID
  */
 export async function getWorker(req, res) {
   try {
     const { id } = req.params;
-    const worker = await getWorkerById(id);
+    const worker = await Worker.findById(id).lean();
 
     if (!worker) {
       return res.status(404).json({ error: 'Worker not found' });
     }
 
-    res.json(worker);
+    res.json({
+      ...worker,
+      id: worker._id.toString(),
+      _id: undefined
+    });
   } catch (error) {
     console.error('Get worker error:', error);
     res.status(500).json({ error: 'Failed to fetch worker' });
